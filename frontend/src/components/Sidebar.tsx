@@ -14,7 +14,14 @@ interface Props {
 }
 
 export default function Sidebar({ conversations, activeId, onNewChat, onSelect, onDelete, onSignOut, onOpenSpace, spaceInfo, className }: Props) {
-  const recent = conversations.filter((c) => c.id);
+  // Most recently used chat first (a follow-up in an older chat moves it back to the top).
+  const lastActive = (c: Props["conversations"][number], i: number) =>
+    Math.max(i, ...c.messages.map((m) => Math.max(m.startedAt ?? 0, m.completedAt ?? 0)));
+  const recent = conversations
+    .map((c, i) => ({ c, t: lastActive(c, i) }))
+    .filter(({ c }) => c.id)
+    .sort((a, b) => b.t - a.t)
+    .map(({ c }) => c);
 
   const spaceName = spaceInfo?.space_name ?? "Loading…";
   const tableCount = spaceInfo?.tables.length ?? 0;

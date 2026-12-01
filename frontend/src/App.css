@@ -1,5 +1,6 @@
 /* ── Layout ─────────────────────────────────── */
-.layout { display: flex; min-height: 100dvh; width: 100%; overflow: hidden; }
+/* Fixed to the window: only the chat scrolls, the question box stays at the bottom. */
+.layout { display: flex; height: 100dvh; width: 100%; overflow: hidden; }
 
 /* ── Sidebar ────────────────────────────────── */
 .sidebar {
@@ -73,8 +74,20 @@
   display: block; padding: 11px 12px; border-radius: 8px; border: none; background: none;
   color: var(--ink); font-size: 14px; text-decoration: none; text-align: left; width: 100%;
 }
-.recent-item:hover { background: var(--page); }
-.recent-item.active { background: var(--accent-soft); font-weight: 500; }
+.recent-row { display: flex; align-items: center; border-radius: 8px; }
+.recent-row:hover { background: var(--page); }
+.recent-row.active { background: var(--accent-soft); }
+.recent-row.active .recent-item { font-weight: 500; }
+.recent-row .recent-item { flex: 1; min-width: 0; background: none; }
+.recent-delete {
+  flex: 0 0 auto; width: 32px; height: 32px; margin-right: 4px;
+  display: flex; align-items: center; justify-content: center;
+  border: 0; border-radius: 6px; background: none; color: var(--muted);
+  opacity: 0; transition: opacity 0.15s;
+}
+.recent-row:hover .recent-delete, .recent-row.active .recent-delete, .recent-delete:focus-visible { opacity: 1; }
+.recent-delete:hover { color: var(--negative); background: rgba(0, 0, 0, 0.05); }
+@media (hover: none) { .recent-delete { opacity: 1; } }
 
 .sidebar-user {
   margin-top: auto; display: flex; align-items: center; gap: 10px;
@@ -97,7 +110,7 @@
 
 /* ── Main area ──────────────────────────────── */
 .main-area {
-  flex: 999 1 560px; min-width: 0;
+  flex: 999 1 560px; min-width: 0; min-height: 0;
   display: flex; flex-direction: column;
 }
 
@@ -114,8 +127,9 @@
 }
 
 .main-content {
-  flex: 1; display: flex; flex-direction: column; gap: 28px;
-  padding: 32px; width: 100%; max-width: 900px; margin: 0 auto;
+  flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 28px;
+  /* Full width so the scrollbar sits at the window edge; content stays ~900px wide and centred. */
+  padding: 32px max(32px, calc((100% - 836px) / 2));
   overflow-y: auto;
 }
 
@@ -145,7 +159,7 @@
 
 /* ── New chat screen ────────────────────────── */
 .new-chat {
-  flex: 1; display: flex; flex-direction: column; justify-content: center;
+  flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; justify-content: center;
   gap: 36px; padding: 48px 32px; width: 100%; max-width: 880px; margin: 0 auto;
 }
 .new-chat h1 {
@@ -337,7 +351,7 @@
 .sql-block-code {
   margin: 0; padding: 16px 20px; overflow-x: auto;
   font-family: var(--font-mono); font-size: 13px; line-height: 1.7;
-  color: #E6E8EB; white-space: pre;
+  color: #E6E8EB; white-space: pre-wrap; overflow-wrap: anywhere;
 }
 
 .result-footer {

@@ -1,59 +1,52 @@
+import { useRef } from "react";
 import { CheckIcon } from "./Icons";
+import type { Progress } from "../types";
 
+// Same four plain-English steps whether Claude uses the student data or the ksbe.edu website.
 const STEPS = [
-  { key: "read", label: "Read your question", after: ["SUBMITTED"] },
-  { key: "tables", label: "Found the tables it needs", after: ["FETCHING_METADATA", "FILTERING_CONTEXT"] },
-  { key: "sql", label: "Writing the SQL", after: ["ASKING_AI"] },
-  { key: "run", label: "Running it on the SQL warehouse", after: ["PENDING_WAREHOUSE", "EXECUTING_QUERY"] },
-  { key: "summary", label: "Writing the summary", after: ["COMPLETED"] },
+  "Understanding your question",
+  "Looking up the information",
+  "Analyzing the results",
+  "Writing your answer",
 ];
 
-// Map Genie status to which step index is currently active
-function activeStepIndex(status: string): number {
-  for (let i = STEPS.length - 1; i >= 0; i--) {
-    if (STEPS[i].after.includes(status)) return i;
-  }
-  return 0;
+// Which step is in progress, from what the backend reports.
+function activeStep(p: Progress): number {
+  if (p.phase === "reading") return 0;
+  if (p.phase === "writing") return 3;
+  if (p.phase === "web") return 1;
+  // Data lookup: picking tables / writing the query = looking up; running it = analyzing.
+  if (p.genieStatus === "PENDING_WAREHOUSE" || p.genieStatus === "EXECUTING_QUERY") return 2;
+  if (p.genieStatus === "COMPLETED") return 2;
+  return 1;
 }
 
-interface Props {
-  status: string;
-  tablesUsed?: string[];
-}
-
-export default function WorkingState({ status, tablesUsed }: Props) {
-  const active = activeStepIndex(status);
+export default function WorkingState({ progress }: { progress: Progress }) {
+  // Never move the checklist backwards (e.g. a data lookup followed by a website search).
+  const maxStep = useRef(0);
+  maxStep.current = Math.max(maxStep.current, activeStep(progress));
+  const active = maxStep.current;
 
   return (
     <section className="working-card">
       <div className="working-header">
-        <span>Genie is working on it</span>
+        <span>Working on it</span>
       </div>
 
       <ol className="step-list">
-        {STEPS.map((step, i) => {
-          const isDone = i < active || (i === active && status === "COMPLETED");
-          const isActive = i === active && status !== "COMPLETED";
-          const isPending = i > active;
-
+        {STEPS.map((label, i) => {
+          const isDone = i < active;
+          const isActive = i === active;
           return (
-            <li key={step.key} className={`step-item ${step.key === "tables" && tablesUsed?.length ? "has-detail" : ""}`}>
+            <li key={label} className="step-item">
               <span className={`step-icon ${isDone ? "done" : isActive ? "active" : "pending"}`}>
                 {isDone && <CheckIcon />}
               </span>
               <span style={{
-                display: "flex", flexDirection: "column", gap: 6,
                 fontWeight: isActive ? 500 : 400,
-                color: isPending ? "var(--muted)" : "var(--ink)",
+                color: i > active ? "var(--muted)" : "var(--ink)",
               }}>
-                <span>{step.label}</span>
-                {step.key === "tables" && isDone && tablesUsed && tablesUsed.length > 0 && (
-                  <span className="step-tables">
-                    {tablesUsed.map((t) => (
-                      <span key={t} className="step-table-chip">{t}</span>
-                    ))}
-                  </span>
-                )}
+                {label}
               </span>
             </li>
           );
@@ -66,9 +59,7 @@ export default function WorkingState({ status, tablesUsed }: Props) {
         <div className="skeleton-line" style={{ width: "64%" }} />
       </div>
 
-      <span className="working-note">
-        Some questions take a minute. You can leave this chat and the answer will be here when you come back.
-      </span>
+      <span className="working-note">Some questions take up to a minute.</span>
     </section>
   );
 }

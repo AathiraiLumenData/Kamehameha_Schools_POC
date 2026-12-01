@@ -1,41 +1,50 @@
+// Draws a result as a chart. Claude decides WHAT to draw (type, measure, grouping, orientation,
+// names) via a ChartSpec; this file makes it look the same every time (labels, numbers, colors).
+
 import { useState, useRef } from "react";
 import {
   BarChart, Bar, LineChart, Line, XAxis, YAxis, CartesianGrid,
   Tooltip, Legend, ResponsiveContainer,
 } from "recharts";
-import type { QueryResult } from "../types";
+import type { ChartSpec, QueryResult } from "../types";
+import {
+  cleanCategories, formatTick, formatValue, humanize, looksPercent, SERIES_COLORS,
+} from "../format";
 
-export type ChartType = "bar" | "line" | "stacked-bar" | "heatmap" | null;
+const MAX_SERIES = SERIES_COLORS.length;
+const INK_MUTED = "#5A606A";
+const GRID = "#E3E3DD";
 
-const NUMERIC_TYPES = new Set(["INT", "LONG", "BIGINT", "DOUBLE", "FLOAT", "DECIMAL", "SHORT", "TINYINT"]);
+// ── Which chart (Claude's spec, or a simple fallback for older answers) ─────
 
-function isNumericCol(type: string): boolean {
-  return NUMERIC_TYPES.has(type.toUpperCase());
-}
-
-function looksLikeDate(name: string, values: string[]): boolean {
-  const n = name.toLowerCase();
-  if (n.includes("date") || n.includes("year") || n.includes("month") || n.includes("quarter")) return true;
-  const sample = values.slice(0, 5);
-  return sample.every((v) => /^\d{4}/.test(v));
-}
-
-function sumsToAbout100(rows: string[][], numericIndices: number[]): boolean {
-  if (numericIndices.length < 2 || rows.length < 2) return false;
-  let matchCount = 0;
-  for (const row of rows) {
-    const sum = numericIndices.reduce((acc, i) => acc + (parseFloat(row[i]) || 0), 0);
-    if (sum >= 90 && sum <= 110) matchCount++;
+/** The chart to draw for this result, or null when a chart would add nothing. */
+export function resolveSpec(result: QueryResult, spec?: ChartSpec): ChartSpec | null {
+  if (result.rows.length < 2) return null;
+  // Only draw what Claude planned; no plan = no chart (the old automatic guess made bad charts).
+  if (spec) {
+    if (spec.type === "none") return null;
+    // A heatmap needs a second category; without one, draw bars instead.
+    if (spec.type === "heatmap" && !result.columns.some((c) => c.name === spec.series)) {
+      return { ...spec, type: "bar" };
+    }
+    return spec;
   }
-  return matchCount >= rows.length * 0.7;
+  return null;
 }
 
-/** Deduplicate and sort smartly: numeric/grade-like values sorted numerically, rest alphabetically */
+// ── Data shaping ────────────────────────────────────────────────────────────
+
+/** Sort grade-like values numerically (PK, K, 1, 2 …), otherwise keep text order. */
 function uniqueSorted(values: string[]): string[] {
-  const unique = [...new Set(values)];
-  return unique.sort((a, b) => {
-    const na = parseGrade(a);
-    const nb = parseGrade(b);
+  const grade = (v: string): number | null => {
+    const u = (v ?? "").trim().toUpperCase();
+    if (["PK", "PRE-K", "P4", "P3"].includes(u)) return -1;
+    if (["K", "KG", "KINDERGARTEN"].includes(u)) return 0;
+    const n = parseFloat(u);
+    return isNaN(n) ? null : n;
+  };
+  return [...new Set(values)].sort((a, b) => {
+    const na = grade(a), nb = grade(b);
     if (na !== null && nb !== null) return na - nb;
     if (na !== null) return -1;
     if (nb !== null) return 1;
@@ -43,155 +52,176 @@ function uniqueSorted(values: string[]): string[] {
   });
 }
 
-function parseGrade(v: string): number | null {
-  const u = v.trim().toUpperCase();
-  if (u === "PK" || u === "PRE-K" || u === "P4") return -1;
-  if (u === "KG" || u === "K" || u === "KINDERGARTEN") return 0;
-  const n = parseFloat(u);
-  if (!isNaN(n)) return n;
-  return null;
+interface Shaped {
+  data: Record<string, string | number>[];
+  keys: string[];        // one per bar/line series, already human-readable
+  rawByLabel: Map<string, string>;
 }
 
-export function pickChartType(result: QueryResult): ChartType {
+function shape(result: QueryResult, spec: ChartSpec): Shaped {
   const { columns, rows } = result;
-  if (rows.length === 0 || columns.length < 2) return null;
+  const col = (name: string) => columns.findIndex((c) => c.name === name);
+  const xi = col(spec.x);
+  const xClean = cleanCategories(rows.map((r) => r[xi]));
+  const rawByLabel = new Map<string, string>();
+  const order: string[] = [];
+  const byX = new Map<string, Record<string, string | number>>();
+  const rowFor = (raw: string) => {
+    if (!byX.has(raw)) {
+      const label = xClean.get(raw) ?? raw;
+      rawByLabel.set(label, raw);
+      byX.set(raw, { x: label });
+      order.push(raw);
+    }
+    return byX.get(raw)!;
+  };
 
-  const numericIndices = columns
-    .map((c, i) => ({ ...c, idx: i }))
-    .filter((c) => isNumericCol(c.type))
-    .map((c) => c.idx);
-
-  const categoryIndices = columns
-    .map((_, i) => i)
-    .filter((i) => !numericIndices.includes(i));
-
-  if (categoryIndices.length === 0 || numericIndices.length === 0) return null;
-
-  // Heatmap: 2+ category columns + numeric columns
-  if (categoryIndices.length >= 2 && numericIndices.length >= 1) {
-    return "heatmap";
+  let keys: string[];
+  if (spec.series && col(spec.series) >= 0) {
+    // Long format -> one series per value of the grouping column.
+    const si = col(spec.series);
+    const yi = col(spec.y[0]);
+    const sClean = cleanCategories(rows.map((r) => r[si]));
+    for (const r of rows) rowFor(r[xi])[sClean.get(r[si]) ?? r[si]] = parseFloat(r[yi]) || 0;
+    keys = uniqueSorted(rows.map((r) => sClean.get(r[si]) ?? r[si]));
+  } else {
+    const ys = spec.y.filter((n) => col(n) >= 0);
+    keys = ys.map((n) => humanize(n, spec.labels));
+    for (const r of rows) {
+      const obj = rowFor(r[xi]);
+      ys.forEach((n, k) => { obj[keys[k]] = parseFloat(r[col(n)]) || 0; });
+    }
   }
 
-  const catIdx = categoryIndices[0];
-  const catValues = rows.map((r) => r[catIdx]);
-
-  // Stacked bar: shares summing to ~100
-  if (numericIndices.length >= 2 && sumsToAbout100(rows, numericIndices)) {
-    return "stacked-bar";
+  // Too many series to tell apart: keep the biggest ones.
+  if (keys.length > MAX_SERIES) {
+    const total = (k: string) => order.reduce((s, x) => s + (Number(byX.get(x)![k]) || 0), 0);
+    keys = [...keys].sort((a, b) => total(b) - total(a)).slice(0, MAX_SERIES);
   }
 
-  // Line chart: date/time column + numbers
-  if (looksLikeDate(columns[catIdx].name, catValues) && numericIndices.length >= 1) {
-    return "line";
+  let data = order.map((x) => byX.get(x)!);
+  if (spec.sort === "asc" || spec.sort === "desc") {
+    const sum = (d: Record<string, string | number>) => keys.reduce((s, k) => s + (Number(d[k]) || 0), 0);
+    data = [...data].sort((a, b) => (spec.sort === "asc" ? sum(a) - sum(b) : sum(b) - sum(a)));
   }
-
-  // Bar chart: one category + 1-3 numbers
-  if (categoryIndices.length >= 1 && numericIndices.length >= 1 && numericIndices.length <= 3) {
-    return "bar";
-  }
-
-  return null;
+  return { data, keys, rawByLabel };
 }
 
-const COLORS = ["#0B6E6E", "#7DA7A3", "#C9CDD2", "#5A606A"];
+// ── Chart ───────────────────────────────────────────────────────────────────
 
 interface Props {
   result: QueryResult;
-  chartType: ChartType;
+  spec: ChartSpec;
 }
 
-export default function ResultChart({ result, chartType }: Props) {
-  const { columns, rows } = result;
+export default function ResultChart({ result, spec }: Props) {
+  if (spec.type === "heatmap") return <Heatmap result={result} spec={spec} />;
 
-  const numericIndices = columns
-    .map((c, i) => ({ ...c, idx: i }))
-    .filter((c) => isNumericCol(c.type))
-    .map((c) => c.idx);
-  const categoryIndices = columns
-    .map((_, i) => i)
-    .filter((i) => !numericIndices.includes(i));
+  const { data, keys } = shape(result, spec);
+  const unit = spec.unit ?? (looksPercent(spec.y[0]) ? "percent" : undefined);
+  const multi = keys.length > 1;
+  const color = (i: number) => SERIES_COLORS[i % SERIES_COLORS.length];
+  const tooltip = (
+    <Tooltip
+      formatter={(v) => formatValue(String(v), unit)}
+      contentStyle={{ borderRadius: 8, border: `1px solid ${GRID}`, fontSize: 13 }}
+    />
+  );
+  const legend = multi ? <Legend wrapperStyle={{ fontSize: 13 }} /> : null;
+  const maxLabel = Math.max(...data.map((d) => String(d.x).length), 1);
+  const tick = { fontSize: 12, fill: INK_MUTED };
 
-  if (chartType === "heatmap") {
-    return <Heatmap columns={columns} rows={rows} categoryIndices={categoryIndices} numericIndices={numericIndices} />;
+  const header = (
+    <div style={{ display: "flex", flexDirection: "column", gap: 2, marginBottom: 12 }}>
+      {spec.title && <strong style={{ fontSize: 15 }}>{spec.title}</strong>}
+      {(spec.y_label || !multi) && (
+        <span style={{ fontSize: 13, color: INK_MUTED }}>
+          {spec.y_label ?? humanize(spec.y[0], spec.labels)}
+        </span>
+      )}
+    </div>
+  );
+
+  if (spec.type === "line") {
+    // Show every time label when they fit; rotate them when there are many.
+    const rotate = data.length > 8 || maxLabel * data.length > 90;
+    return (
+      <div>
+        {header}
+        <ResponsiveContainer width="100%" height={340}>
+          <LineChart data={data} margin={{ top: 5, right: 24, bottom: 5, left: 8 }}>
+            <CartesianGrid strokeDasharray="3 3" stroke={GRID} />
+            <XAxis dataKey="x" tick={tick} interval={data.length > 24 ? "preserveStartEnd" : 0}
+              angle={rotate ? -35 : 0} textAnchor={rotate ? "end" : "middle"} height={rotate ? 60 : 30} />
+            <YAxis tick={tick} tickFormatter={(v) => formatTick(v, unit)} width={56} />
+            {tooltip}
+            {legend}
+            {keys.map((k, i) => (
+              <Line key={k} type="monotone" dataKey={k} stroke={color(i)} strokeWidth={2} dot={{ r: 4 }} />
+            ))}
+          </LineChart>
+        </ResponsiveContainer>
+      </div>
+    );
   }
 
-  const categoryIdx = categoryIndices[0];
+  // Bars (single, grouped or stacked), vertical or horizontal.
+  const stacked = spec.type === "stacked_bar";
+  const horizontal = spec.orientation === "horizontal" || (spec.orientation !== "vertical" && (maxLabel > 18 || data.length > 8));
+  const perRow = stacked || !multi ? 36 : keys.length * 16 + 20;
+  const radius = (i: number): [number, number, number, number] | undefined =>
+    stacked ? (i === keys.length - 1 ? (horizontal ? [0, 4, 4, 0] : [4, 4, 0, 0]) : undefined)
+      : horizontal ? [0, 4, 4, 0] : [4, 4, 0, 0];
+  const bars = keys.map((k, i) => (
+    <Bar key={k} dataKey={k} fill={color(i)} stackId={stacked ? "s" : undefined} radius={radius(i)} maxBarSize={48} />
+  ));
 
-  const data = rows.map((row) => {
-    const obj: Record<string, string | number> = {};
-    obj[columns[categoryIdx].name] = row[categoryIdx];
-    for (const ni of numericIndices) {
-      obj[columns[ni].name] = parseFloat(row[ni]) || 0;
-    }
-    return obj;
-  });
-
-  const catKey = columns[categoryIdx].name;
-  const numKeys = numericIndices.map((i) => columns[i].name);
-
-  if (chartType === "bar" || chartType === "stacked-bar") {
+  if (horizontal) {
+    const labelWidth = Math.min(240, Math.max(80, maxLabel * 7 + 16));
     return (
-      <ResponsiveContainer width="100%" height={Math.min(rows.length * 48 + 60, 500)}>
-        <BarChart data={data} layout="horizontal" margin={{ top: 5, right: 20, bottom: 5, left: 20 }}>
-          <CartesianGrid strokeDasharray="3 3" stroke="#E3E3DD" />
-          <XAxis dataKey={catKey} tick={{ fontSize: 12, fill: "#5A606A" }} />
-          <YAxis tick={{ fontSize: 12, fill: "#5A606A" }} />
-          <Tooltip contentStyle={{ borderRadius: 8, border: "1px solid #E3E3DD", fontSize: 13 }} />
-          <Legend wrapperStyle={{ fontSize: 13 }} />
-          {numKeys.map((key, i) => (
-            <Bar
-              key={key} dataKey={key} fill={COLORS[i % COLORS.length]}
-              stackId={chartType === "stacked-bar" ? "stack" : undefined}
-              radius={chartType === "stacked-bar" ? undefined : [4, 4, 0, 0]}
-            />
-          ))}
+      <div>
+        {header}
+        <ResponsiveContainer width="100%" height={Math.max(160, data.length * perRow + 70)}>
+          <BarChart data={data} layout="vertical" margin={{ top: 5, right: 24, bottom: 5, left: 8 }}>
+            <CartesianGrid strokeDasharray="3 3" stroke={GRID} horizontal={false} />
+            <XAxis type="number" tick={tick} tickFormatter={(v) => formatTick(v, unit)} />
+            <YAxis type="category" dataKey="x" tick={tick} width={labelWidth} interval={0} />
+            {tooltip}
+            {legend}
+            {bars}
+          </BarChart>
+        </ResponsiveContainer>
+      </div>
+    );
+  }
+
+  const rotate = maxLabel * data.length > 80;
+  return (
+    <div>
+      {header}
+      <ResponsiveContainer width="100%" height={340}>
+        <BarChart data={data} margin={{ top: 5, right: 24, bottom: 5, left: 8 }}>
+          <CartesianGrid strokeDasharray="3 3" stroke={GRID} vertical={false} />
+          <XAxis dataKey="x" tick={tick} interval={0} angle={rotate ? -35 : 0}
+            textAnchor={rotate ? "end" : "middle"} height={rotate ? Math.min(110, maxLabel * 6 + 24) : 30} />
+          <YAxis tick={tick} tickFormatter={(v) => formatTick(v, unit)} width={56} />
+          {tooltip}
+          {legend}
+          {bars}
         </BarChart>
       </ResponsiveContainer>
-    );
-  }
-
-  if (chartType === "line") {
-    return (
-      <ResponsiveContainer width="100%" height={340}>
-        <LineChart data={data} margin={{ top: 5, right: 20, bottom: 5, left: 20 }}>
-          <CartesianGrid strokeDasharray="3 3" stroke="#E3E3DD" />
-          <XAxis dataKey={catKey} tick={{ fontSize: 12, fill: "#5A606A" }} />
-          <YAxis tick={{ fontSize: 12, fill: "#5A606A" }} />
-          <Tooltip contentStyle={{ borderRadius: 8, border: "1px solid #E3E3DD", fontSize: 13 }} />
-          <Legend wrapperStyle={{ fontSize: 13 }} />
-          {numKeys.map((key, i) => (
-            <Line
-              key={key} type="monotone" dataKey={key}
-              stroke={COLORS[i % COLORS.length]} strokeWidth={2} dot={{ r: 3 }}
-            />
-          ))}
-        </LineChart>
-      </ResponsiveContainer>
-    );
-  }
-
-  return null;
+    </div>
+  );
 }
 
-// ── Heatmap ──────────────────────────────────────────────────────────────
-
-interface HeatmapProps {
-  columns: QueryResult["columns"];
-  rows: string[][];
-  categoryIndices: number[];
-  numericIndices: number[];
-}
+// ── Heatmap ─────────────────────────────────────────────────────────────────
 
 function interpolateColor(t: number): string {
+  // Light teal -> brand teal (single-hue sequential scale).
   const r = Math.round(227 + (11 - 227) * t);
   const g = Math.round(241 + (110 - 241) * t);
   const b = Math.round(240 + (110 - 240) * t);
   return `rgb(${r},${g},${b})`;
-}
-
-function fmt(v: number): string {
-  if (v % 1 === 0) return String(v);
-  return v.toFixed(1);
 }
 
 interface TooltipData {
@@ -202,45 +232,43 @@ interface TooltipData {
   y: number;
 }
 
-function Heatmap({ columns, rows, categoryIndices, numericIndices }: HeatmapProps) {
-  const [colorByIdx, setColorByIdx] = useState(0);
+function Heatmap({ result, spec }: Props) {
+  const { columns, rows } = result;
+  const [colorBy, setColorBy] = useState(0);
   const [tooltip, setTooltip] = useState<TooltipData | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
 
-  const colorNumIdx = numericIndices[colorByIdx] ?? numericIndices[0];
-  const colorName = columns[colorNumIdx].name;
+  const col = (name: string) => columns.findIndex((c) => c.name === name);
+  const rowIdx = col(spec.x);           // Claude puts the dimension with more values on the rows
+  const colIdx = col(spec.series ?? "");
+  const valueIdxs = spec.y.map(col).filter((i) => i >= 0);
+  const unitFor = (i: number) => spec.unit ?? (looksPercent(columns[i].name) ? "percent" : undefined);
+  const name = (i: number) => humanize(columns[i].name, spec.labels);
 
-  const rowIdx = categoryIndices[0];
-  const colIdx = categoryIndices[1];
-  const rowName = columns[rowIdx].name;
-  const colName = columns[colIdx].name;
-
+  const rowClean = cleanCategories(rows.map((r) => r[rowIdx]));
+  const colClean = cleanCategories(rows.map((r) => r[colIdx]));
   const rowValues = uniqueSorted(rows.map((r) => r[rowIdx]));
   const colValues = uniqueSorted(rows.map((r) => r[colIdx]));
 
-  // Build lookup
+  const colorIdx = valueIdxs[colorBy] ?? valueIdxs[0];
   const lookup = new Map<string, string[]>();
   let minVal = Infinity, maxVal = -Infinity;
   for (const row of rows) {
-    const key = `${row[rowIdx]}|${row[colIdx]}`;
-    const val = parseFloat(row[colorNumIdx]) || 0;
-    lookup.set(key, row);
-    if (val < minVal) minVal = val;
-    if (val > maxVal) maxVal = val;
+    lookup.set(`${row[rowIdx]}|${row[colIdx]}`, row);
+    const v = parseFloat(row[colorIdx]) || 0;
+    minVal = Math.min(minVal, v);
+    maxVal = Math.max(maxVal, v);
   }
   const range = maxVal - minVal || 1;
 
-  const handleMouseEnter = (rv: string, cv: string, e: React.MouseEvent) => {
+  const showTooltip = (rv: string, cv: string, e: React.MouseEvent) => {
     const row = lookup.get(`${rv}|${cv}`);
     if (!row || !containerRef.current) return;
     const rect = containerRef.current.getBoundingClientRect();
     setTooltip({
-      rowLabel: rv,
-      colLabel: cv,
-      values: numericIndices.map((ni) => ({
-        name: columns[ni].name,
-        value: row[ni],
-      })),
+      rowLabel: rowClean.get(rv) ?? rv,
+      colLabel: colClean.get(cv) ?? cv,
+      values: valueIdxs.map((i) => ({ name: name(i), value: formatValue(row[i], unitFor(i)) })),
       x: e.clientX - rect.left,
       y: e.clientY - rect.top,
     });
@@ -248,28 +276,22 @@ function Heatmap({ columns, rows, categoryIndices, numericIndices }: HeatmapProp
 
   return (
     <div className="heatmap-container" ref={containerRef}>
-      {/* Controls: metric selector + legend */}
+      {spec.title && <strong style={{ fontSize: 15, display: "block", marginBottom: 8 }}>{spec.title}</strong>}
       <div className="heatmap-controls">
-        {numericIndices.length > 1 && (
+        {valueIdxs.length > 1 && (
           <div className="heatmap-metric-picker">
             <span className="heatmap-picker-label">Color by</span>
-            <select
-              value={colorByIdx}
-              onChange={(e) => setColorByIdx(Number(e.target.value))}
-              className="heatmap-select"
-            >
-              {numericIndices.map((ni, i) => (
-                <option key={ni} value={i}>{columns[ni].name}</option>
-              ))}
+            <select value={colorBy} onChange={(e) => setColorBy(Number(e.target.value))} className="heatmap-select">
+              {valueIdxs.map((i, k) => <option key={i} value={k}>{name(i)}</option>)}
             </select>
           </div>
         )}
         <div className="heatmap-legend">
-          <span className="heatmap-legend-label">{colorName}</span>
+          <span className="heatmap-legend-label">{name(colorIdx)}</span>
           <div className="heatmap-gradient">
-            <span>{fmt(minVal)}</span>
+            <span>{formatValue(String(minVal), unitFor(colorIdx))}</span>
             <div className="heatmap-gradient-bar" />
-            <span>{fmt(maxVal)}</span>
+            <span>{formatValue(String(maxVal), unitFor(colorIdx))}</span>
           </div>
         </div>
       </div>
@@ -278,42 +300,34 @@ function Heatmap({ columns, rows, categoryIndices, numericIndices }: HeatmapProp
         <table className="heatmap-table">
           <thead>
             <tr>
-              <th className="heatmap-corner">{rowName} \ {colName}</th>
-              {colValues.map((c) => (
-                <th key={c} className="heatmap-col-header">{c}</th>
-              ))}
+              <th className="heatmap-corner">{name(rowIdx)} \ {name(colIdx)}</th>
+              {colValues.map((c) => <th key={c} className="heatmap-col-header">{colClean.get(c) ?? c}</th>)}
             </tr>
           </thead>
           <tbody>
             {rowValues.map((rv) => (
               <tr key={rv}>
-                <th className="heatmap-row-header">{rv}</th>
+                <th className="heatmap-row-header">{rowClean.get(rv) ?? rv}</th>
                 {colValues.map((cv) => {
                   const row = lookup.get(`${rv}|${cv}`);
-                  if (!row) {
-                    return <td key={cv} className="heatmap-cell heatmap-empty">—</td>;
-                  }
-                  const val = parseFloat(row[colorNumIdx]) || 0;
-                  const t = (val - minVal) / range;
-                  const bg = interpolateColor(t);
-                  const textColor = t > 0.55 ? "#FFFFFF" : "#15181C";
-
+                  if (!row) return <td key={cv} className="heatmap-cell heatmap-empty">—</td>;
+                  const t = ((parseFloat(row[colorIdx]) || 0) - minVal) / range;
                   return (
                     <td
                       key={cv}
                       className="heatmap-cell"
-                      style={{ backgroundColor: bg, color: textColor }}
-                      onMouseEnter={(e) => handleMouseEnter(rv, cv, e)}
+                      style={{ backgroundColor: interpolateColor(t), color: t > 0.55 ? "#FFFFFF" : "#15181C" }}
+                      onMouseEnter={(e) => showTooltip(rv, cv, e)}
                       onMouseMove={(e) => {
                         if (!containerRef.current) return;
                         const rect = containerRef.current.getBoundingClientRect();
-                        setTooltip((prev) => prev ? { ...prev, x: e.clientX - rect.left, y: e.clientY - rect.top } : null);
+                        setTooltip((p) => (p ? { ...p, x: e.clientX - rect.left, y: e.clientY - rect.top } : null));
                       }}
                       onMouseLeave={() => setTooltip(null)}
                     >
-                      {numericIndices.map((ni, i) => (
-                        <span key={ni} className={i === 0 ? "heatmap-value" : "heatmap-secondary"}>
-                          {fmt(parseFloat(row[ni]) || 0)}{columns[ni].name.includes("pct") || columns[ni].name.includes("percent") || columns[ni].name.includes("rate") || columns[ni].name.includes("share") ? "%" : ""}
+                      {valueIdxs.map((i, k) => (
+                        <span key={i} className={k === 0 ? "heatmap-value" : "heatmap-secondary"}>
+                          {formatValue(row[i], unitFor(i))}
                         </span>
                       ))}
                     </td>
@@ -325,14 +339,10 @@ function Heatmap({ columns, rows, categoryIndices, numericIndices }: HeatmapProp
         </table>
       </div>
 
-      {/* Floating tooltip */}
       {tooltip && (
-        <div
-          className="heatmap-tooltip"
-          style={{ left: tooltip.x + 12, top: tooltip.y - 8 }}
-        >
+        <div className="heatmap-tooltip" style={{ left: tooltip.x + 12, top: tooltip.y - 8 }}>
           <div className="heatmap-tooltip-header">
-            {rowName}: <strong>{tooltip.rowLabel}</strong> &nbsp;·&nbsp; {colName}: <strong>{tooltip.colLabel}</strong>
+            {name(rowIdx)}: <strong>{tooltip.rowLabel}</strong> &nbsp;·&nbsp; {name(colIdx)}: <strong>{tooltip.colLabel}</strong>
           </div>
           {tooltip.values.map((v) => (
             <div key={v.name} className="heatmap-tooltip-row">

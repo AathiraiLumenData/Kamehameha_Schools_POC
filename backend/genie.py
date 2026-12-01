@@ -1,5 +1,8 @@
 """Thin client for the Databricks Genie Conversation REST API."""
 
+import asyncio
+import json
+
 import httpx
 
 FINAL_STATUSES = {"COMPLETED", "FAILED", "CANCELLED"}
@@ -19,35 +22,38 @@ class GenieClient:
     # -- API calls ----------------------------------------------------------
 
     async def get_space_info(self, client: httpx.AsyncClient, token: str, catalog: str = "") -> dict:
-        """Fetch space metadata and tables from Databricks."""
+        """Fetch space metadata and ONLY the tables this space is configured to use."""
         resp = await client.get(
             self._url(""),
             headers=self._headers(token),
+            params={"include_serialized_space": "true"},
         )
         resp.raise_for_status()
         data = resp.json()
 
-        # Fetch tables from Unity Catalog if catalog is provided
-        tables: list[str] = []
-        if catalog and "." in catalog:
-            catalog_name, schema_name = catalog.split(".", 1)
-            uc_url = f"{self.base}/api/2.1/unity-catalog/tables"
-            uc_resp = await client.get(
-                uc_url,
-                headers=self._headers(token),
-                params={"catalog_name": catalog_name, "schema_name": schema_name},
-            )
-            if uc_resp.status_code == 200:
-                uc_data = uc_resp.json()
-                tables = [
-                    {
-                        "name": t["name"],
-                        "type": t.get("table_type", "TABLE"),
-                        "column_count": len(t.get("columns", [])),
-                        "comment": t.get("comment", ""),
-                    }
-                    for t in uc_data.get("tables", [])
-                ]
+        # The space's own data sources (not every table in the schema).
+        try:
+            sources = json.loads(data.get("serialized_space") or "{}").get("data_sources", {})
+        except ValueError:
+            sources = {}
+        identifiers = [t["identifier"] for t in sources.get("tables", []) if t.get("identifier")]
+        identifiers += [t["identifier"] for t in sources.get("metric_views", []) if t.get("identifier")]
+
+        async def describe(full_name: str) -> dict:
+            info = {"name": full_name.split(".")[-1], "type": "TABLE", "column_count": 0, "comment": ""}
+            r = await client.get(f"{self.base}/api/2.1/unity-catalog/tables/{full_name}",
+                                 headers=self._headers(token))
+            if r.status_code == 200:
+                t = r.json()
+                info.update(type=t.get("table_type", "TABLE"), column_count=len(t.get("columns", [])),
+                            comment=t.get("comment", ""))
+            return info
+
+        tables = list(await asyncio.gather(*(describe(i) for i in identifiers)))
+        # Show catalog.schema from the space's tables when they all share one.
+        schemas = {".".join(i.split(".")[:2]) for i in identifiers}
+        if len(schemas) == 1:
+            catalog = schemas.pop()
 
         return {
             "space_id": self.space_id,

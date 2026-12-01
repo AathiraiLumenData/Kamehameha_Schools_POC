@@ -47,7 +47,7 @@ export default function SpaceModal({ spaceInfo, onClose }: Props) {
             <div className="modal-icon"><DbIcon size={20} /></div>
             <div>
               <h2 className="modal-title">{spaceInfo.space_name}</h2>
-              <span className="modal-subtitle">Databricks Genie Space</span>
+              <span className="modal-subtitle">Databricks data space</span>
             </div>
           </div>
           <button className="modal-close" onClick={onClose} aria-label="Close">

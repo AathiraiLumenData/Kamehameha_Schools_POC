@@ -42,7 +42,7 @@ export default function Composer({ onSend, disabled, placeholder }: Props) {
         </button>
       </div>
       <span className="composer-note">
-        Genie writes the SQL, so check the query before you rely on a number.
+        Claude writes the SQL, so check the query before you rely on a number.
       </span>
     </div>
   );

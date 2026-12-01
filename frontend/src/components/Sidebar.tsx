@@ -6,13 +6,14 @@ interface Props {
   activeId: string | null;
   onNewChat: () => void;
   onSelect: (id: string) => void;
+  onDelete: (id: string) => void;
   onSignOut?: () => void;
   onOpenSpace?: () => void;
   spaceInfo: SpaceInfo | null;
   className?: string;
 }
 
-export default function Sidebar({ conversations, activeId, onNewChat, onSelect, onSignOut, onOpenSpace, spaceInfo, className }: Props) {
+export default function Sidebar({ conversations, activeId, onNewChat, onSelect, onDelete, onSignOut, onOpenSpace, spaceInfo, className }: Props) {
   const recent = conversations.filter((c) => c.id);
 
   const spaceName = spaceInfo?.space_name ?? "Loading…";
@@ -30,12 +31,12 @@ export default function Sidebar({ conversations, activeId, onNewChat, onSelect, 
       </button>
 
       <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-        <span className="sidebar-section-label">Genie space</span>
+        <span className="sidebar-section-label">Data space</span>
         <button className="space-card" onClick={onOpenSpace}>
           <span style={{ display: "flex", flexDirection: "column", gap: 2 }}>
             <span className="space-name">{spaceName}</span>
             <span className="space-meta">
-              Databricks Genie{tableCount > 0 ? ` · ${tableCount} datasets` : ""}
+              Databricks{tableCount > 0 ? ` · ${tableCount} datasets` : ""}
             </span>
           </span>
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#5A606A" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -51,13 +52,23 @@ export default function Sidebar({ conversations, activeId, onNewChat, onSelect, 
           <span className="sidebar-section-label" style={{ paddingBottom: 6 }}>Recent</span>
           <div className="recent-list">
             {recent.map((c) => (
-              <button
-                key={c.id}
-                className={`recent-item ${c.id === activeId ? "active" : ""}`}
-                onClick={() => c.id && onSelect(c.id)}
-              >
-                {c.title}
-              </button>
+              <div key={c.id} className={`recent-row ${c.id === activeId ? "active" : ""}`}>
+                <button className="recent-item" onClick={() => c.id && onSelect(c.id)}>
+                  {c.title}
+                </button>
+                <button
+                  className="recent-delete"
+                  aria-label="Delete chat"
+                  title="Delete chat"
+                  onClick={() => c.id && window.confirm("Delete this chat?") && onDelete(c.id)}
+                >
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <polyline points="3 6 5 6 21 6" />
+                    <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+                    <path d="M10 11v6M14 11v6M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
+                  </svg>
+                </button>
+              </div>
             ))}
           </div>
         </div>

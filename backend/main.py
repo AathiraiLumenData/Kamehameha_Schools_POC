@@ -1,14 +1,20 @@
 """FastAPI backend – thin proxy between the React frontend and Databricks Genie."""
 
-import os
+import asyncio
+import json
 import logging
+import os
+import re
+import uuid
 
 import httpx
 from dotenv import load_dotenv
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
+import claude_agent
 from genie import GenieClient
 
 load_dotenv(os.path.join(os.path.dirname(__file__), "..", ".env"))
@@ -92,6 +98,108 @@ async def ask(body: AskRequest, authorization: str | None = Header(None)):
             raise HTTPException(401, "Token expired or invalid – please sign in again.")
         log.error("Genie API error: %s", exc.response.status_code)
         raise HTTPException(502, "Genie API error")
+
+
+# ---------------------------------------------------------------------------
+# Claude (Databricks-hosted) -> Genie MCP + ksbe.edu web search
+# ---------------------------------------------------------------------------
+
+# Chat history per chat session, in memory only (local demo; lost on restart).
+_sessions: dict[str, list] = {}
+
+_URL_RE = re.compile(r"https?://[^\s)\]>\"']+")
+
+
+def _sources(web_answer: str) -> list[str]:
+    """ksbe.edu links cited in a web search answer, without tracking params."""
+    out: list[str] = []
+    for url in _URL_RE.findall(web_answer or ""):
+        url = url.split("?")[0].rstrip(".,;")
+        if "ksbe.edu" in url and url not in out:
+            out.append(url)
+    return out
+
+
+def _genie_for_ui(g: dict) -> dict:
+    """Fill in the fields the existing ResultCard expects."""
+    result = g.get("result")
+    if result:
+        result = {**result, "rows": [[None if c is None else str(c) for c in r] for r in result["rows"]]}
+    return {
+        **g,
+        "result": result,
+        "statement_id": None,
+        "attachment_id": None,
+        "tables_used": g.get("tables_used", []),
+        "error": None if g.get("status") == "COMPLETED" else f"Genie returned {g.get('status')}",
+    }
+
+
+class Turn(BaseModel):
+    question: str
+    answer: str
+
+
+class ChatRequest(BaseModel):
+    question: str
+    session_id: str | None = None
+    history: list[Turn] = []  # earlier Q&A from the browser, used if this server has no session
+
+
+def _history_from_turns(turns: list[Turn]) -> list:
+    """Rebuild Claude's context from plain Q&A (e.g. after a backend restart)."""
+    items: list = []
+    for t in turns:
+        items.append({"role": "user", "content": [{"type": "input_text", "text": t.question}]})
+        items.append({"role": "assistant", "content": [{"type": "output_text", "text": t.answer}]})
+    return items
+
+
+@app.post("/api/chat")
+async def chat(body: ChatRequest, authorization: str | None = Header(None)):
+    """Streams newline-delimited JSON: progress events, then {"type": "done", ...}."""
+    token = _token(authorization)
+    session_id = body.session_id or str(uuid.uuid4())
+    history = _sessions.get(session_id) or _history_from_turns(body.history)
+    loop = asyncio.get_running_loop()
+    queue: asyncio.Queue = asyncio.Queue()
+
+    def emit(event: dict):
+        loop.call_soon_threadsafe(queue.put_nowait, event)
+
+    def work():
+        try:
+            out = claude_agent.run(body.question, token, history, on_event=emit)
+            _sessions[session_id] = out["input_items"]
+            log.info("chat ok: genie_calls=%d web_searches=%d", len(out["genie"]), len(out["web"]))
+            emit({
+                "type": "done",
+                "session_id": session_id,
+                "answer": out["answer"],
+                "status": out["status"],
+                "genie": [_genie_for_ui(g) for g in out["genie"]],
+                "web": [{"query": w["query"], "sources": _sources(w["answer"])} for w in out["web"]],
+            })
+        except httpx.HTTPStatusError as exc:
+            code = exc.response.status_code
+            log.error("Databricks error in chat: %s", code)
+            emit({"type": "error", "auth": code in (401, 403),
+                  "message": "Token expired or invalid – please sign in again." if code in (401, 403)
+                  else "Databricks API error"})
+        except Exception as exc:  # type only - no question text / rows in logs
+            log.error("Chat failed: %s", type(exc).__name__)
+            emit({"type": "error", "auth": False, "message": "Claude could not answer – please try again."})
+
+    async def stream():
+        task = asyncio.create_task(asyncio.to_thread(work))
+        while True:
+            event = await queue.get()
+            yield json.dumps(event) + "\n"
+            if event["type"] in ("done", "error"):
+                break
+        await task
+
+    return StreamingResponse(stream(), media_type="application/x-ndjson")
 
 
 @app.get("/api/status/{conversation_id}/{message_id}")

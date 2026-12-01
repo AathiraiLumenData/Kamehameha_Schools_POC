@@ -13,7 +13,8 @@
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-markdown": "^10.1.0",
-    "recharts": "^3.11.1"
+    "recharts": "^3.11.1",
+    "sql-formatter": "^15.6.6"
   },
   "devDependencies": {
     "@types/node": "^24.19.2",

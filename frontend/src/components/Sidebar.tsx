@@ -29,8 +29,11 @@ export default function Sidebar({ conversations, activeId, onNewChat, onSelect, 
   return (
     <aside className={`sidebar ${className || ""}`}>
       <div className="sidebar-brand">
-        <div className="icon-box"><DbIcon /></div>
-        <span>Ask your data</span>
+        <img src="/ks-logo.png" alt="Kamehameha Schools" className="sidebar-logo" />
+        <div className="sidebar-brand-text">
+          <span>Student Insights</span>
+          <small>Kamehameha Schools</small>
+        </div>
       </div>
 
       <button className="btn-new-chat" onClick={onNewChat}>

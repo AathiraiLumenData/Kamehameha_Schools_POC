@@ -20,7 +20,10 @@
   width: 28px; height: 28px; border-radius: 8px; background: var(--accent);
   display: flex; align-items: center; justify-content: center;
 }
-.sidebar-brand span { font-size: 16px; font-weight: 600; }
+.sidebar-logo { width: 36px; height: auto; flex-shrink: 0; }
+.sidebar-brand-text { display: flex; flex-direction: column; line-height: 1.2; }
+.sidebar-brand-text span { font-size: 16px; font-weight: 600; }
+.sidebar-brand-text small { font-size: 12px; color: var(--muted); }
 
 .btn-new-chat {
   display: flex; align-items: center; justify-content: center; gap: 8px;
@@ -625,7 +628,7 @@
 .dt-pager-btns { display: flex; align-items: center; gap: 10px; }
 .dt-pager-btns button:disabled { opacity: .4; cursor: default; }
 .dt-note { padding: 10px 20px; border-top: 1px solid var(--border); background: var(--warning-bg); color: var(--warning-text); font-size: 13px; }
-.result-table tbody tr.dt-group-start { border-top: 1px solid #C9CDD2; }
+.result-table tbody tr.dt-group-start { border-top: 2px solid #8A9099; }
 
 /* Chart type picker */
 .chart-picker { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 16px; }

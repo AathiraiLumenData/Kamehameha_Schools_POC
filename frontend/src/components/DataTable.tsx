@@ -129,6 +129,11 @@ export default function DataTable({ result, header, cell, onFilteredRows }: Prop
             Clear filters
           </button>
         )}
+        {sorting.length > 0 && (
+          <button className="dt-clear" onClick={() => setSorting([])}>
+            Clear sort
+          </button>
+        )}
       </div>
 
       <div style={{ overflowX: "auto" }}>

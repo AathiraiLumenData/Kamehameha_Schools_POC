@@ -114,7 +114,76 @@ interface Props {
   spec: ChartSpec;
 }
 
+// ── Chart type picker ───────────────────────────────────────────────────────
+
+type ChartType = Exclude<ChartSpec["type"], "none">;
+const TYPE_LABELS: Record<ChartType, string> = {
+  bar: "Bars", grouped_bar: "Grouped bars", stacked_bar: "Stacked", line: "Lines", heatmap: "Heatmap",
+};
+
+/** Can values be added up into a total? (counts, money — not averages, scores or rates) */
+function additive(result: QueryResult, spec: ChartSpec): boolean {
+  if (spec.unit === "count" || spec.unit === "currency") return true;
+  if (spec.unit) return false;
+  return !spec.y.some((n) => looksPercent(n) || /(avg|average|mean|median|score|rate)/i.test(n));
+}
+
+/** Chart types that honestly fit this result, Claude's pick first. */
+export function chartOptions(result: QueryResult, spec: ChartSpec): ChartType[] {
+  const hasSeries = !!spec.series && result.columns.some((c) => c.name === spec.series);
+  const multi = hasSeries || spec.y.length > 1;
+  const timeLike = /(year|date|month|quarter|term|semester|week|day|period)/i.test(spec.x);
+  const opts: ChartType[] = multi ? ["grouped_bar"] : ["bar"];
+  if (multi && additive(result, spec)) opts.push("stacked_bar");
+  if (hasSeries && spec.y.length >= 1) opts.push("heatmap");
+  // Lines suit time; across unordered categories they go last.
+  if (timeLike) opts.unshift("line"); else opts.push("line");
+  const claude = (spec.type === "bar" && multi ? "grouped_bar" : spec.type) as ChartType;
+  return opts.includes(claude) ? [claude, ...opts.filter((o) => o !== claude)] : opts;
+}
+
+/** Same rule the bar chart uses when Claude didn't fix the orientation. */
+function autoHorizontal(result: QueryResult, spec: ChartSpec): boolean {
+  if (spec.orientation) return spec.orientation === "horizontal";
+  const { data } = shape(result, spec);
+  const maxLabel = Math.max(...data.map((d) => String(d.x).length), 1);
+  return maxLabel > 18 || data.length > 8;
+}
+
 export default function ResultChart({ result, spec }: Props) {
+  const options = chartOptions(result, spec);
+  const [type, setType] = useState<ChartType>(options[0]);
+  const [flipped, setFlipped] = useState(false);
+  const isBar = type === "bar" || type === "grouped_bar" || type === "stacked_bar";
+  const base: ChartSpec = { ...spec, type };
+  const horizontal = autoHorizontal(result, base) !== flipped;
+  const effective: ChartSpec = isBar ? { ...base, orientation: horizontal ? "horizontal" : "vertical" } : base;
+
+  return (
+    <div>
+      {(options.length > 1 || isBar) && (
+        <div className="chart-picker" role="group" aria-label="Chart type">
+          {options.length > 1 && options.map((o, i) => (
+            <button key={o} className={`chart-picker-btn ${o === type ? "active" : ""}`}
+              aria-pressed={o === type} onClick={() => setType(o)}
+              title={i === 0 ? "Claude's pick" : undefined}>
+              {TYPE_LABELS[o]}
+            </button>
+          ))}
+          {isBar && (
+            <button className="chart-picker-btn chart-picker-flip" onClick={() => setFlipped((f) => !f)}
+              title="Switch between vertical and horizontal bars">
+              ⇄ Flip
+            </button>
+          )}
+        </div>
+      )}
+      <ChartBody result={result} spec={effective} />
+    </div>
+  );
+}
+
+function ChartBody({ result, spec }: Props) {
   if (spec.type === "heatmap") return <Heatmap result={result} spec={spec} />;
 
   const { data, keys } = shape(result, spec);

@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import type { QueryResult, GenieStatus } from "../types";
 import ResultChart, { resolveSpec } from "./ResultChart";
+import DataTable from "./DataTable";
 import { cleanCategories, formatValue, humanize, isNumericCol, prettySql } from "../format";
 
 type Tab = "chart" | "table" | "sql";
@@ -15,9 +16,9 @@ function copySql(sql: string) {
   navigator.clipboard.writeText(sql);
 }
 
-function exportCsv(result: QueryResult) {
+function exportCsv(result: QueryResult, visibleRows?: string[][]) {
   const header = result.columns.map((c) => c.name).join(",");
-  const rows = result.rows.map((r) =>
+  const rows = (visibleRows ?? result.rows).map((r) =>
     r.map((cell) => {
       const s = cell ?? "";
       return s.includes(",") || s.includes('"') || s.includes("\n")
@@ -54,6 +55,11 @@ export default function ResultCard({ gs, elapsed, onRetry }: Props) {
   const [activeTab, setActiveTab] = useState<Tab>(defaultTab);
   const [copiedSql, setCopiedSql] = useState(false);
   const [feedback, setFeedback] = useState<"up" | "down" | null>(null);
+  // Rows left after the table's search/filters; Export CSV exports exactly these.
+  const filteredRows = useRef<string[][] | undefined>(undefined);
+  const onFilteredRows = useCallback((rows: string[][]) => { filteredRows.current = rows; }, []);
+  const header = useCallback((name: string) => humanize(name, gs.chart?.labels), [gs.chart]);
+  const cell = useCallback((ci: number, raw: string) => cellText(gs, ci, raw), [gs]);
 
   const handleCopySql = () => {
     if (gs.sql) {
@@ -130,26 +136,7 @@ export default function ResultCard({ gs, elapsed, onRetry }: Props) {
         )}
 
         {activeTab === "table" && gs.result && (
-          <div style={{ overflowX: "auto" }}>
-            <table className="result-table">
-              <thead>
-                <tr>
-                  {gs.result.columns.map((col) => (
-                    <th key={col.name}>{humanize(col.name, gs.chart?.labels)}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {gs.result.rows.slice(0, 100).map((row, ri) => (
-                  <tr key={ri}>
-                    {row.map((cell, ci) => (
-                      <td key={ci}>{cellText(gs, ci, cell)}</td>
-                    ))}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <DataTable result={gs.result} header={header} cell={cell} onFilteredRows={onFilteredRows} />
         )}
 
         {activeTab === "sql" && gs.sql && <SqlBlock sql={gs.sql} />}
@@ -159,7 +146,7 @@ export default function ResultCard({ gs, elapsed, onRetry }: Props) {
       <ResultFooter
         gs={gs} elapsed={elapsed}
         onCopySql={handleCopySql} copiedSql={copiedSql}
-        onExportCsv={gs.result ? () => exportCsv(gs.result!) : undefined}
+        onExportCsv={gs.result ? () => exportCsv(gs.result!, filteredRows.current) : undefined}
         feedback={feedback} onFeedback={setFeedback}
       />
     </section>

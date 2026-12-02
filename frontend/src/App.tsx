@@ -10,7 +10,6 @@ import TokenPrompt from "./components/TokenPrompt";
 import ResultCard from "./components/ResultCard";
 import SpaceModal from "./components/SpaceModal";
 import Markdown from "react-markdown";
-import { prettySql } from "./format";
 import { DbIcon, PlusIcon, MenuIcon } from "./components/Icons";
 
 const START_PROGRESS: Progress = {
@@ -297,6 +296,13 @@ export default function App() {
                       <div className="icon-box"><DbIcon /></div>
                       <div className="assistant-body">
                         <div className="markdown-body"><Markdown>{stripTables(res.answer)}</Markdown></div>
+                        {res.clarify && res.clarify.options.length > 0 && (
+                          <div className="clarify-options">
+                            {res.clarify.options.map((o) => (
+                              <button key={o} className="clarify-btn" onClick={() => handleAsk(o)}>{o}</button>
+                            ))}
+                          </div>
+                        )}
                         {sources.length > 0 && (
                           <div className="genie-note">
                             <strong>Sources (ksbe.edu):</strong>
@@ -312,19 +318,10 @@ export default function App() {
 
                     {/* Only Genie calls that returned a table get a card; failed/empty ones
                         (e.g. a website question Genie couldn't answer) are explained in Claude's text. */}
-                    {res.genie.filter((gs) => gs.result).map((gs, i) => (
+                    {res.genie.filter((gs) => gs.result && gs.purpose !== "check").map((gs, i) => (
                       <div key={i} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                        {gs.result!.rows.length > 1 ? (
-                          <ResultCard gs={gs} elapsed={elapsed} onRetry={() => handleAsk(msg.content)} />
-                        ) : (
-                          /* One row = the number is already in Claude's answer; just offer the SQL. */
-                          gs.sql && (
-                            <details className="genie-note" style={{ marginLeft: 40 }}>
-                              <summary style={{ cursor: "pointer" }}><strong>Show SQL</strong></summary>
-                              <pre className="sql-block-code" style={{ margin: "8px 0 0", whiteSpace: "pre-wrap" }}>{prettySql(gs.sql)}</pre>
-                            </details>
-                          )
-                        )}
+                        {/* Every result gets the card (one row too); the chart tab only appears for 2+ rows. */}
+                        <ResultCard gs={gs} elapsed={elapsed} onRetry={() => handleAsk(msg.content)} />
                       </div>
                     ))}
                   </div>

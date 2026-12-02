@@ -58,7 +58,7 @@ export default function Sidebar({ conversations, activeId, onNewChat, onSelect, 
       </div>
 
       {recent.length > 0 && (
-        <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+        <div className="recent-section">
           <span className="sidebar-section-label" style={{ paddingBottom: 6 }}>Recent</span>
           <div className="recent-list">
             {recent.map((c) => (

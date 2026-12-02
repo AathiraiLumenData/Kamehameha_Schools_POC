@@ -176,6 +176,7 @@ async def chat(body: ChatRequest, authorization: str | None = Header(None)):
                 "type": "done",
                 "session_id": session_id,
                 "answer": out["answer"],
+                "clarify": out.get("clarify"),
                 "status": out["status"],
                 "genie": [_genie_for_ui(g) for g in out["genie"]],
                 "web": [{"query": w["query"], "sources": _sources(w["answer"])} for w in out["web"]],

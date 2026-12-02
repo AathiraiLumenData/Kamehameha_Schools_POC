@@ -11,8 +11,12 @@
   gap: 20px;
   background: var(--surface);
   border-right: 1px solid var(--border);
-  overflow-y: auto;
+  overflow: hidden; /* fixed to the screen; only the Recent list scrolls */
+  min-height: 0;
 }
+.sidebar > * { flex-shrink: 0; }
+.sidebar > .recent-section { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 2px; }
+.recent-section .recent-list { flex: 1; min-height: 0; overflow-y: auto; }
 .sidebar-brand {
   display: flex; align-items: center; gap: 10px; padding: 0 4px;
 }
@@ -637,3 +641,9 @@
 .chart-picker-btn:hover { background: var(--page); }
 .chart-picker-btn.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-dark); font-weight: 500; }
 .chart-picker-flip { margin-left: auto; }
+
+/* Clarifying-question options */
+.clarify-options { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.clarify-btn { min-height: 38px; padding: 6px 14px; border: 1px solid var(--accent); border-radius: 10px;
+  background: var(--surface); font: inherit; font-size: 14px; color: var(--accent-dark); text-align: left; cursor: pointer; }
+.clarify-btn:hover { background: var(--accent-soft); }

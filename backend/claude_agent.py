@@ -63,6 +63,20 @@ Rules:
   (e.g. part of the requested range has no data), say so in your first sentence, before the
   numbers, so the reader knows what the figures really include. If you can't tell from the
   result, ask ask_genie for the actual range (min/max) before answering.
+- Every ask_genie call has a purpose. "answer": the result the user asked for; return only the
+  columns that answer the question. "check": anything you look up for yourself (data coverage,
+  min/max dates, junk values, sanity checks). Run checks as their own ask_genie call with
+  purpose "check"; never add check columns (e.g. earliest/latest year) to an answer query.
+  Only "answer" results are shown to the user; use checks in your text only.
+- The user sees one answer. If you re-ask for any reason (wrong, empty, junk values, or a better
+  reading of the question), pass replaces = the earlier result's number. Never mention earlier
+  or discarded attempts in your answer; just give the final answer.
+- Clarify before looking anything up when the question can reasonably be read two or more ways
+  that would give clearly different numbers, and nothing in it or in this conversation settles
+  it (e.g. "enrollment based on Hawaii island" could mean students at the Hawaii campus,
+  including summer programs or not, or students who live on Hawaii Island). Call
+  ask_clarifying_question alone, with 2-4 short options written as the user would say them.
+  Don't ask when one reading is clearly the usual one; answer with that and state it.
 - A time filter refers to when the thing being measured happened (when the test was taken, when
   the student enrolled, when they graduated), unless the user says otherwise. Spell out which
   date to use in your ask_genie question so it doesn't pick a different one.
@@ -119,6 +133,27 @@ WEB_SEARCH_TOOL = {
         "required": ["query"],
     },
 }
+
+CLARIFY_TOOL = {
+    "type": "function",
+    "name": "ask_clarifying_question",
+    "description": (
+        "Ask the user which meaning they intend, before answering, when the question has several "
+        "reasonable readings that give clearly different results. The options are shown as buttons."
+    ),
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "question": {"type": "string", "description": "One short, plain-language question."},
+            "options": {
+                "type": "array", "items": {"type": "string"}, "minItems": 2, "maxItems": 4,
+                "description": "2-4 short answers the user can click, each a complete choice.",
+            },
+        },
+        "required": ["question", "options"],
+    },
+}
+
 
 CHART_TOOL = {
     "type": "function",
@@ -181,12 +216,24 @@ ASK_GENIE_TOOL = {
         "type": "object",
         "properties": {
             "question": {"type": "string", "description": "The data question, in plain English."},
+            "purpose": {
+                "type": "string",
+                "enum": ["answer", "check"],
+                "description": (
+                    "answer = the result the user asked for (shown to them). check = a lookup for "
+                    "your own verification, e.g. data coverage or min/max dates (not shown)."
+                ),
+            },
+            "replaces": {
+                "type": "integer",
+                "description": "Number of an earlier result this call corrects (that one is hidden).",
+            },
             "conversation_id": {
                 "type": "string",
                 "description": "Optional Genie conversation_id from an earlier ask_genie call.",
             },
         },
-        "required": ["question"],
+        "required": ["question", "purpose"],
     },
 }
 
@@ -372,7 +419,7 @@ def run(question: str, token: str, history: list | None = None, effort: str = "m
     emit({"type": "claude", "step": "reading"})
     http = httpx.Client(timeout=180)
     genie = GenieTool(token)
-    tools = [ASK_GENIE_TOOL, CHART_TOOL]
+    tools = [ASK_GENIE_TOOL, CHART_TOOL, CLARIFY_TOOL]
     web = None
     try:
         web = WebSearchTool(token)
@@ -417,6 +464,18 @@ def run(question: str, token: str, history: list | None = None, effort: str = "m
                       if has_data else "I couldn't put together an answer this time. Please try asking again.")
         return answer
 
+    def done(answer: str, status, clarify: dict | None = None) -> dict:
+        # Backstop: show only the answer lookups from Claude's last round of lookups;
+        # earlier rounds were working steps (Claude may forget to mark them as replaced).
+        answers = [g for g in genie_results if g.get("purpose") == "answer" and g.get("result")]
+        if answers:
+            last = max(g.get("round", 0) for g in answers)
+            for g in answers:
+                if g.get("round", 0) < last:
+                    g["purpose"] = "check"
+        return {"answer": answer, "genie": genie_results, "web": web_results, "clarify": clarify,
+                "input_items": input_items, "status": status}
+
     for turn in range(MAX_TURNS):
         if turn:
             emit({"type": "claude", "step": "writing"})
@@ -431,8 +490,24 @@ def run(question: str, token: str, history: list | None = None, effort: str = "m
             for c in o.get("content", []) if c.get("type") == "output_text"
         )
         if not calls:
-            return {"answer": final_answer(text), "genie": genie_results, "web": web_results,
-                    "input_items": input_items, "status": resp.get("status")}
+            return done(final_answer(text), resp.get("status"))
+
+        clarify = next((c for c in calls if c["name"] == "ask_clarifying_question"), None)
+        if clarify:
+            try:
+                args = json.loads(clarify.get("arguments") or "{}")
+            except ValueError:
+                args = {}
+            question_text = str(args.get("question") or "Could you tell me a bit more about what you mean?")
+            options = [str(o) for o in (args.get("options") or [])][:4]
+            # Close every tool call so the conversation stays valid for the user's reply.
+            for c in calls:
+                input_items.append({"type": "function_call_output", "call_id": c["call_id"],
+                                    "output": json.dumps({"asked_user": True} if c is clarify
+                                                         else {"skipped": "waiting for the user's choice"})})
+            input_items.append({"role": "assistant",
+                                "content": [{"type": "output_text", "text": question_text}]})
+            return done(question_text, resp.get("status"), clarify={"question": question_text, "options": options})
 
         if text.strip():
             texts.append(text)
@@ -441,6 +516,11 @@ def run(question: str, token: str, history: list | None = None, effort: str = "m
                 args = json.loads(call.get("arguments") or "{}")
                 if call["name"] == "ask_genie":
                     g = genie.ask(args["question"], args.get("conversation_id"), emit)
+                    g["purpose"] = "check" if args.get("purpose") == "check" else "answer"
+                    g["round"] = turn
+                    old = args.get("replaces")
+                    if isinstance(old, int) and 1 <= old <= len(genie_results):
+                        genie_results[old - 1]["purpose"] = "check"  # superseded: hide it
                     genie_results.append(g)
                     result_text = genie_for_claude(g, len(genie_results))
                 elif call["name"] == "make_chart":
@@ -462,12 +542,9 @@ def run(question: str, token: str, history: list | None = None, effort: str = "m
 
         # Answer written alongside make_chart only: done, no extra Claude round trip.
         if text and all(c["name"] == "make_chart" for c in calls):
-            return {"answer": final_answer(text), "genie": genie_results, "web": web_results,
-                    "input_items": input_items, "status": resp.get("status")}
+            return done(final_answer(text), resp.get("status"))
 
-    return {"answer": "I couldn't finish answering within the allowed number of steps.",
-            "genie": genie_results, "web": web_results, "input_items": input_items,
-            "status": "incomplete"}
+    return done("I couldn't finish answering within the allowed number of steps.", "incomplete")
 
 
 if __name__ == "__main__":

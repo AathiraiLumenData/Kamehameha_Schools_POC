@@ -28,6 +28,8 @@ export interface ChartSpec {
 
 export interface GenieStatus {
   chart?: ChartSpec;
+  /** "check" = Claude's own verification lookup (coverage etc.); not shown as a card. */
+  purpose?: "answer" | "check";
   status: string;
   text: string | null;
   description: string | null;
@@ -68,6 +70,8 @@ export interface Progress {
 export interface ChatResponse {
   session_id: string;
   answer: string;
+  /** Claude asked which meaning the user intends; options are shown as buttons. */
+  clarify?: { question: string; options: string[] } | null;
   status: string;
   genie: GenieStatus[];
   web: WebSearch[];

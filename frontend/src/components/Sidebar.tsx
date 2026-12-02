@@ -1,4 +1,4 @@
-import { DbIcon, PlusIcon } from "./Icons";
+import { PlusIcon } from "./Icons";
 import type { Conversation, SpaceInfo } from "../types";
 
 interface Props {

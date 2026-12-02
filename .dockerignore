@@ -1,0 +1,14 @@
+# Never ship secrets or local-only files into the image.
+.env
+**/.env
+.git
+**/node_modules
+**/.venv
+**/__pycache__
+**/*.pyc
+frontend/dist
+logs
+reports
+research_notes
+.claude
+.agents

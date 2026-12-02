@@ -1,6 +1,11 @@
 """FastAPI backend – thin proxy between the React frontend and Databricks Genie."""
 
 import asyncio
+import base64
+import hashlib
+import hmac
+import secrets
+import time
 import json
 import logging
 import os
@@ -40,7 +45,8 @@ app = FastAPI(title="Genie Chat Backend")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # tighten in production
+    # The deployed app serves the UI from the same address, so no other site needs access.
+    allow_origins=[o.strip() for o in os.getenv("ALLOWED_ORIGINS", "http://localhost:5173").split(",") if o.strip()],
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -48,15 +54,78 @@ app.add_middleware(
 http_client = httpx.AsyncClient(timeout=60)
 
 
+# ---------------------------------------------------------------------------
+# Auth
+#  Login mode (APP_USERNAME + APP_PASSWORD + DATABRICKS_TOKEN set, e.g. on Railway): users sign
+#  in with the one shared login; the Databricks token stays on the server and is never sent out.
+#  Token mode (local dev, no APP_PASSWORD): users paste their own Databricks token.
+# ---------------------------------------------------------------------------
+APP_USERNAME = os.getenv("APP_USERNAME", "").strip()
+APP_PASSWORD = os.getenv("APP_PASSWORD", "")
+SERVER_TOKEN = os.getenv("DATABRICKS_TOKEN", "").strip()
+LOGIN_MODE = bool(APP_USERNAME and APP_PASSWORD and SERVER_TOKEN)
+# Signs session tokens. Without SESSION_SECRET a random one is made, so a restart signs everyone out.
+SESSION_SECRET = (os.getenv("SESSION_SECRET") or secrets.token_hex(32)).encode()
+SESSION_HOURS = 12
+
+
+def _sign(payload: str) -> str:
+    return hmac.new(SESSION_SECRET, payload.encode(), hashlib.sha256).hexdigest()
+
+
+def _new_session(username: str) -> str:
+    payload = f"{username}|{int(time.time()) + SESSION_HOURS * 3600}"
+    return base64.urlsafe_b64encode(payload.encode()).decode() + "." + _sign(payload)
+
+
+def _valid_session(session: str) -> bool:
+    try:
+        encoded, sig = session.split(".", 1)
+        payload = base64.urlsafe_b64decode(encoded.encode()).decode()
+        if not hmac.compare_digest(sig, _sign(payload)):
+            return False
+        return int(payload.rsplit("|", 1)[1]) > time.time()
+    except Exception:
+        return False
+
+
 def _token(authorization: str | None) -> str:
+    """The Databricks token to use for this request."""
     if not authorization:
         raise HTTPException(401, "Missing Authorization header")
-    return authorization.removeprefix("Bearer ").strip()
+    value = authorization.removeprefix("Bearer ").strip()
+    if LOGIN_MODE:
+        if not _valid_session(value):
+            raise HTTPException(401, "Please sign in again")
+        return SERVER_TOKEN
+    return value
 
 
 # ---------------------------------------------------------------------------
 # Routes
 # ---------------------------------------------------------------------------
+
+class LoginRequest(BaseModel):
+    username: str
+    password: str
+
+
+@app.get("/api/auth-mode")
+async def auth_mode():
+    return {"mode": "login" if LOGIN_MODE else "token"}
+
+
+@app.post("/api/login")
+async def login(body: LoginRequest):
+    if not LOGIN_MODE:
+        raise HTTPException(404, "Login is not enabled")
+    ok = hmac.compare_digest(body.username.strip().encode(), APP_USERNAME.encode()) & \
+        hmac.compare_digest(body.password.encode(), APP_PASSWORD.encode())
+    if not ok:
+        await asyncio.sleep(1)  # slow down password guessing
+        raise HTTPException(401, "Wrong username or password")
+    return {"session": _new_session(APP_USERNAME), "username": APP_USERNAME}
+
 
 
 class AskRequest(BaseModel):
@@ -240,3 +309,31 @@ async def status(
 @app.on_event("shutdown")
 async def shutdown():
     await http_client.aclose()
+
+
+# ---------------------------------------------------------------------------
+# Health check + built frontend (production: one service serves UI and API)
+# ---------------------------------------------------------------------------
+
+@app.get("/api/health")
+async def health():
+    return {"ok": True}
+
+
+STATIC_DIR = os.getenv("STATIC_DIR", os.path.join(os.path.dirname(__file__), "..", "frontend", "dist"))
+if os.path.isdir(STATIC_DIR):
+    from fastapi.responses import FileResponse
+    from fastapi.staticfiles import StaticFiles
+
+    app.mount("/assets", StaticFiles(directory=os.path.join(STATIC_DIR, "assets")), name="assets")
+
+    @app.get("/{path:path}", include_in_schema=False)
+    async def spa(path: str):
+        """Files in dist/ (logo, favicon) as-is; every other path gets the React app."""
+        if path.startswith("api/"):
+            raise HTTPException(404, "Not found")
+        file = os.path.realpath(os.path.join(STATIC_DIR, path))
+        root = os.path.realpath(STATIC_DIR)
+        if path and file.startswith(root + os.sep) and os.path.isfile(file):
+            return FileResponse(file)
+        return FileResponse(os.path.join(STATIC_DIR, "index.html"))

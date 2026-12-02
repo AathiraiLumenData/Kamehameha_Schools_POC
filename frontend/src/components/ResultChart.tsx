@@ -122,7 +122,7 @@ const TYPE_LABELS: Record<ChartType, string> = {
 };
 
 /** Can values be added up into a total? (counts, money — not averages, scores or rates) */
-function additive(result: QueryResult, spec: ChartSpec): boolean {
+function additive(spec: ChartSpec): boolean {
   if (spec.unit === "count" || spec.unit === "currency") return true;
   if (spec.unit) return false;
   return !spec.y.some((n) => looksPercent(n) || /(avg|average|mean|median|score|rate)/i.test(n));
@@ -134,7 +134,7 @@ export function chartOptions(result: QueryResult, spec: ChartSpec): ChartType[] 
   const multi = hasSeries || spec.y.length > 1;
   const timeLike = /(year|date|month|quarter|term|semester|week|day|period)/i.test(spec.x);
   const opts: ChartType[] = multi ? ["grouped_bar"] : ["bar"];
-  if (multi && additive(result, spec)) opts.push("stacked_bar");
+  if (multi && additive(spec)) opts.push("stacked_bar");
   if (hasSeries && spec.y.length >= 1) opts.push("heatmap");
   // Lines suit time; across unordered categories they go last.
   if (timeLike) opts.unshift("line"); else opts.push("line");

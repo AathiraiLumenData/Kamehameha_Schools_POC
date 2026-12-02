@@ -1,12 +1,13 @@
 import { useState, useCallback, useRef, useEffect } from "react";
 import "./App.css";
 import type { ChatEvent, Conversation, Message, Progress, SpaceInfo } from "./types";
-import { chat, getStoredToken, fetchSpaceInfo, clearToken } from "./api";
+import { chat, getStoredToken, fetchSpaceInfo, clearToken, getAuthMode } from "./api";
 import Sidebar from "./components/Sidebar";
 import Composer from "./components/Composer";
 import NewChat from "./components/NewChat";
 import WorkingState from "./components/WorkingState";
 import TokenPrompt from "./components/TokenPrompt";
+import LoginPage from "./components/LoginPage";
 import ResultCard from "./components/ResultCard";
 import SpaceModal from "./components/SpaceModal";
 import Markdown from "react-markdown";
@@ -75,6 +76,9 @@ function newConversation(): Conversation {
 
 export default function App() {
   const [hasToken, setHasToken] = useState(() => !!getStoredToken());
+  // Shared username/password (deployed) or paste-your-own-token (local dev); the server decides.
+  const [authMode, setAuthMode] = useState<"login" | "token" | null>(null);
+  useEffect(() => { getAuthMode().then(setAuthMode); }, []);
   const [conversations, setConversations] = useState<Conversation[]>(loadConversations);
   const [activeIdx, setActiveIdx] = useState<number | null>(null);
   const [polling, setPolling] = useState(false);
@@ -202,9 +206,12 @@ export default function App() {
   }, []);
 
   if (!hasToken) {
+    if (authMode === null) return <div className="layout" />;
     return (
       <div className="layout">
-        <TokenPrompt onReady={() => setHasToken(true)} />
+        {authMode === "login"
+          ? <LoginPage onReady={() => setHasToken(true)} />
+          : <TokenPrompt onReady={() => setHasToken(true)} />}
       </div>
     );
   }

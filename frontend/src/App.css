@@ -647,3 +647,16 @@
 .clarify-btn { min-height: 38px; padding: 6px 14px; border: 1px solid var(--accent); border-radius: 10px;
   background: var(--surface); font: inherit; font-size: 14px; color: var(--accent-dark); text-align: left; cursor: pointer; }
 .clarify-btn:hover { background: var(--accent-soft); }
+
+/* Shared-login page */
+.login-card { width: 100%; max-width: 380px; display: flex; flex-direction: column; align-items: stretch; gap: 14px;
+  padding: 32px 28px; background: var(--surface); border: 1px solid var(--border); border-radius: 16px; text-align: center; }
+.login-logo { width: 72px; height: auto; margin: 0 auto 4px; }
+.login-card h2 { margin: 0; font-size: 22px; }
+.login-card p { margin: 0 0 6px; max-width: none; font-size: 14px; }
+.login-field { display: flex; flex-direction: column; gap: 6px; text-align: left; font-size: 13px; color: var(--muted); }
+.token-screen .login-field input { max-width: none; font-family: var(--font-ui); color: var(--ink); }
+.token-screen .login-field input:focus { outline: 0; border-color: var(--accent); }
+.login-error { padding: 10px 12px; border-radius: 8px; background: #FBEAE6; color: var(--negative); font-size: 13px; text-align: left; }
+.token-screen .login-card button { margin-top: 4px; }
+.token-screen .login-card button:disabled { opacity: .5; cursor: default; }

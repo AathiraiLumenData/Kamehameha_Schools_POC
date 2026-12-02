@@ -97,3 +97,26 @@ export async function pollStatus(
 export async function fetchSpaceInfo(): Promise<SpaceInfo> {
   return request<SpaceInfo>("/space");
 }
+
+/** "login" = shared username/password (token kept on the server); "token" = paste your own token. */
+export async function getAuthMode(): Promise<"login" | "token"> {
+  try {
+    const resp = await fetch(`${API_BASE}/auth-mode`);
+    if (!resp.ok) return "token";
+    return (await resp.json()).mode === "login" ? "login" : "token";
+  } catch {
+    return "token";
+  }
+}
+
+/** Shared-login sign in; stores the session (not a Databricks token) for later requests. */
+export async function login(username: string, password: string): Promise<void> {
+  const resp = await fetch(`${API_BASE}/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username, password }),
+  });
+  if (resp.status === 401) throw new Error("Wrong username or password.");
+  if (!resp.ok) throw new Error("Couldn't sign in. Please try again.");
+  setToken((await resp.json()).session);
+}
